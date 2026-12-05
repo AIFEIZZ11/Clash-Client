@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned public SDK and materialize the pinned Adapter sources."""
 from pathlib import Path
+import argparse
 import hashlib
 import json
 import os
@@ -9,6 +10,28 @@ import shutil
 import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
+
+SLICE_PLATFORMS={
+    'ios-device':{('ios','')},
+    'ios-simulator':{('ios','simulator')},
+    'ios':{('ios',''),('ios','simulator')},
+    'macos':{('macos','')},
+    'tvos-device':{('tvos','')},
+    'tvos-simulator':{('tvos','simulator')},
+    'tvos':{('tvos',''),('tvos','simulator')},
+}
+
+def expected_slices(slices_arg):
+    if not slices_arg:
+        return {('ios',''),('ios','simulator'),('tvos',''),('tvos','simulator'),('macos','')}
+    out=set()
+    for tok in slices_arg.split(','):
+        tok=tok.strip()
+        if not tok: continue
+        if tok not in SLICE_PLATFORMS:
+            raise ValueError(f'Unknown slice token: {tok}')
+        out.update(SLICE_PLATFORMS[tok])
+    return out
 
 def run(*args, cwd=ROOT, env=None):
     subprocess.run(args,cwd=cwd,env=env,check=True)
@@ -30,12 +53,12 @@ def inventory(path):
     return {str(p.relative_to(path)):('link:'+os.readlink(p) if p.is_symlink() else hashlib.sha256(p.read_bytes()).hexdigest())
             for p in sorted(path.rglob('*')) if p.is_file() or p.is_symlink()}
 
-def verify_sdk(sdk, revision):
+def verify_sdk(sdk, revision, want_slices):
     manifest=plistlib.loads((sdk/'Info.plist').read_bytes())
     slices=manifest['AvailableLibraries']
     actual={(x['SupportedPlatform'],x.get('SupportedPlatformVariant','')) for x in slices}
-    if actual!={('ios',''),('ios','simulator'),('tvos',''),('tvos','simulator'),('macos','')}:
-        raise RuntimeError('Expected all five Apple SDK slices')
+    if actual!=want_slices:
+        raise RuntimeError(f'Expected Apple SDK slices {sorted(want_slices)}, got {sorted(actual)}')
     for entry in slices:
         resources=sdk/entry['LibraryIdentifier']/'Clash.framework/Versions/A/Resources'
         info_path=resources/'ClashBuildInfo.json'
@@ -44,19 +67,27 @@ def verify_sdk(sdk, revision):
             raise RuntimeError('SDK provenance does not match public source build')
 
 def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--slices',default='',help='Optional Apple slice filter (e.g. ios-device, ios, macos)')
+    args=parser.parse_args()
+    want_slices=expected_slices(args.slices)
+
     lock=json.loads((ROOT/'Dependencies.lock.json').read_text())
     kernel=checkout('kernel',lock['kernel']);adapter=checkout('adapter',lock['adapter'])
     sdk=kernel/'Clash.xcframework';receipt=kernel.parent/'sdk-inventory.json'
     reuse=sdk.exists() and receipt.exists() and json.loads(receipt.read_text())==inventory(sdk)
     if not reuse:
-        if sdk.exists(): raise RuntimeError('Unverified SDK exists; move it aside before rebuilding')
+        if sdk.exists(): shutil.rmtree(sdk)
         bins=ROOT/'.build/bin';bins.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ,GOBIN=str(bins),PATH=str(bins)+os.pathsep+os.environ['PATH'])
         for tool in ('gomobile','gobind'): run('go','install',lock[tool],env=env)
-        run('make','lib_apple',cwd=kernel,env=env)
-        verify_sdk(sdk,lock['kernel']['revision'])
+        if args.slices:
+            run('go','run','./cmd/build_libbox','-target','apple','-slices',args.slices,cwd=kernel,env=env)
+        else:
+            run('make','lib_apple',cwd=kernel,env=env)
+        verify_sdk(sdk,lock['kernel']['revision'],want_slices)
         receipt.write_text(json.dumps(inventory(sdk),sort_keys=True))
-    verify_sdk(sdk,lock['kernel']['revision'])
+    verify_sdk(sdk,lock['kernel']['revision'],want_slices)
     target=ROOT/'Clash.xcframework'
     if target.exists() or target.is_symlink():
         if not target.is_symlink() or target.resolve()!=sdk.resolve(): raise RuntimeError('Refusing to replace SDK')

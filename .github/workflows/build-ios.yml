@@ -1,0 +1,185 @@
+name: Build iOS IPA (SNTP Eclipse)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_base:
+        description: "Bundle ID base prefix (e.g. org.example.clash)"
+        required: false
+        default: "org.example.clash"
+      marketing_version:
+        description: "Optional iOS Marketing Version override (X.Y.Z)"
+        required: false
+        default: ""
+      release_notes:
+        description: "Release notes shown in the download portal"
+        required: false
+        default: "Built with native sntp-eclipse-v3-native-1 TCP/UDP support"
+      build_all_slices:
+        description: "Build all 5 Apple XCFramework slices instead of ios-device only"
+        type: boolean
+        required: false
+        default: false
+      upload_to_server:
+        description: "Upload built IPA to configured release server (requires secrets)"
+        type: boolean
+        required: false
+        default: true
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README*.md"
+      - "LICENSE"
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Clash-Client
+        uses: actions/checkout@v4
+
+      - name: Select newest installed Xcode
+        run: |
+          set -euo pipefail
+          XCODE_APP=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|macosx" || true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      - name: Install XcodeGen & PyYAML
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          python3 -m venv .build/python-env
+          .build/python-env/bin/python -m pip install --upgrade pip PyYAML
+
+      - name: Build Clash.xcframework from locked kernel
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.build_all_slices }}" = "true" ]; then
+            .build/python-env/bin/python scripts/bootstrap.py
+          else
+            .build/python-env/bin/python scripts/bootstrap.py --slices ios-device
+          fi
+
+      - name: Verify SNTP Eclipse Go unit tests in checked-out kernel
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          cd .build/dependencies/kernel
+          go test -v ./transport/titannative/...
+          go test -v -run TestSntpEclipse ./adapter/outbound/...
+
+      - name: Configure Xcode project
+        env:
+          GOTOOLCHAIN: auto
+          BUNDLE_BASE: ${{ inputs.bundle_base || vars.CLASH_BUNDLE_BASE || 'org.example.clash' }}
+        run: |
+          set -euo pipefail
+          .build/python-env/bin/python scripts/configure.py --bundle-base "$BUNDLE_BASE"
+
+      - name: Resolve version metadata
+        id: meta
+        env:
+          INPUT_VER: ${{ inputs.marketing_version }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          BASE_VER="$INPUT_VER"
+          if [ -z "$BASE_VER" ]; then
+            BASE_VER=$(.build/python-env/bin/python -c "import yaml; d=yaml.safe_load(open('apple/ClashClient/project.yml')); print(d['settings']['base'].get('MARKETING_VERSION', '1.0.13'))")
+          fi
+          SHORT_SHA="${GITHUB_SHA::7}"
+          KERNEL_SHA=$(.build/python-env/bin/python -c "import json; print(json.load(open('Dependencies.lock.json'))['kernel']['revision'][:7])")
+          RELEASE_VER="${BASE_VER}-sntp.${GITHUB_RUN_NUMBER}"
+          IPA_NAME="Clash-iOS-${RELEASE_VER}-unsigned.ipa"
+          NOTES="${INPUT_NOTES:-Built with native sntp-eclipse-v3-native-1 TCP/UDP support (client ${SHORT_SHA}, kernel ${KERNEL_SHA})}"
+
+          echo "base_ver=${BASE_VER}" >> "$GITHUB_OUTPUT"
+          echo "release_ver=${RELEASE_VER}" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "kernel_sha=${KERNEL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "notes_b64=$(printf '%s' "$NOTES" | base64 | tr -d '\n')" >> "$GITHUB_OUTPUT"
+
+      - name: Build unsigned iOS Release app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project apple/ClashClient/ClashClient.xcodeproj \
+            -scheme ClashiOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build/derived-ios \
+            MARKETING_VERSION="${{ steps.meta.outputs.base_ver }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package unsigned IPA and checksum
+        run: |
+          set -euo pipefail
+          APP_PATH=".build/derived-ios/Build/Products/Release-iphoneos/Clash.app"
+          test -d "$APP_PATH"
+          test -d "$APP_PATH/Frameworks/Clash.framework"
+          test -d "$APP_PATH/PlugIns/ClashiOSExtension.appex"
+
+          rm -rf dist stage
+          mkdir -p dist stage/Payload
+          cp -R "$APP_PATH" stage/Payload/Clash.app
+          (cd stage && zip -r -y "../dist/${{ steps.meta.outputs.ipa_name }}" Payload >/dev/null)
+          (cd dist && shasum -a 256 "${{ steps.meta.outputs.ipa_name }}" > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clash-iOS-${{ steps.meta.outputs.release_ver }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Upload IPA to release portal
+        if: ${{ inputs.upload_to_server != false && secrets.PANEL_UPLOAD_URL != '' && secrets.PANEL_UPLOAD_TOKEN != '' }}
+        env:
+          PANEL_UPLOAD_URL: ${{ secrets.PANEL_UPLOAD_URL }}
+          PANEL_UPLOAD_TOKEN: ${{ secrets.PANEL_UPLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          IPA_FILE="dist/${{ steps.meta.outputs.ipa_name }}"
+          curl -fsS --show-error --max-time 300 \
+            -X POST "$PANEL_UPLOAD_URL" \
+            -H "Authorization: Bearer ${PANEL_UPLOAD_TOKEN}" \
+            -H "Content-Type: application/octet-stream" \
+            -H "X-Release-App: Clash" \
+            -H "X-Release-Platform: ios" \
+            -H "X-Release-Version: ${{ steps.meta.outputs.release_ver }}" \
+            -H "X-Release-Filename: ${{ steps.meta.outputs.ipa_name }}" \
+            -H "X-Release-Commit: ${{ steps.meta.outputs.short_sha }}+${{ steps.meta.outputs.kernel_sha }}" \
+            -H "X-Release-Notes-Base64: ${{ steps.meta.outputs.notes_b64 }}" \
+            -H "X-Release-Keep: 5" \
+            --data-binary "@${IPA_FILE}"
+          echo ""

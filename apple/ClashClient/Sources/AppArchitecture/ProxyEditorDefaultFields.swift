@@ -61,6 +61,7 @@ enum ProxyEditorDefaultFields {
         ],
          
         "gost-relay": ["server", "port", "username", "password", "tls", "mux", "sni", "udp"],
+        "sntp-eclipse": ["server", "port", "mode", "uuid", "server-public-key", "udp"],
          
         "http": ["server", "port", "username", "password", "tls", "tfo"],
          

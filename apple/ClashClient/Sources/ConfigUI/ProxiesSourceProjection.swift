@@ -957,6 +957,7 @@ struct ProxiesOverviewModel: Equatable, Sendable {
          
          
         "gost-relay": "gostrelay",
+        "sntp-eclipse": "sntpeclipse",
          
         "select": "selector",
         "url-test": "urltest",

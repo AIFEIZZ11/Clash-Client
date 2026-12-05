@@ -30,6 +30,7 @@ enum ProxyEditorNewNodeDefaults {
         "vmess": ["alterId": 0, "cipher": "auto"],
         "anytls": ["udp": true],
         "gost-relay": ["udp": true],
+        "sntp-eclipse": ["mode": "sntp-eclipse-v3-native-1", "udp": true],
         "masque": ["udp": true],
         "mieru": ["udp": true, "transport": "TCP"],
         "socks5": ["udp": true],

@@ -255,7 +255,7 @@ enum ProxyEditorCrossFieldRules {
 
          
          
-        if typeID == "gost-relay", value("port").isEmpty {
+        if typeID == "gost-relay" || typeID == "sntp-eclipse", value("port").isEmpty {
             found.append(Violation(
                 message: "This proxy needs a port.", key: "port"
             ))
