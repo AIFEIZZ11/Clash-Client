@@ -360,12 +360,30 @@ public enum ClashTunnelRouteShaping {
 
      
     private static func samePrefix(_ a: [UInt8], _ b: [UInt8], _ length: Int) -> Bool {
-        a.count == b.count && (0..<min(length, a.count * 8)).allSatisfy { (a[$0 / 8] ^ b[$0 / 8]) & UInt8(0x80 >> ($0 % 8)) == 0 }
+        guard a.count == b.count else { return false }
+        let bitCount = min(length, a.count * 8)
+        guard bitCount > 0 else { return true }
+        for bit in 0..<bitCount {
+            let mask: UInt8 = UInt8(0x80) >> (bit % 8)
+            let diff: UInt8 = a[bit / 8] ^ b[bit / 8]
+            if (diff & mask) != 0 {
+                return false
+            }
+        }
+        return true
     }
 
      
     private static func holdsTheZeroAddress(_ prefix: (bytes: [UInt8], length: Int)) -> Bool {
-        (0..<min(prefix.length, prefix.bytes.count * 8)).allSatisfy { prefix.bytes[$0 / 8] & UInt8(0x80 >> ($0 % 8)) == 0 }
+        let bitCount = min(prefix.length, prefix.bytes.count * 8)
+        guard bitCount > 0 else { return true }
+        for bit in 0..<bitCount {
+            let mask: UInt8 = UInt8(0x80) >> (bit % 8)
+            if (prefix.bytes[bit / 8] & mask) != 0 {
+                return false
+            }
+        }
+        return true
     }
 
     private static func v4Length(_ mask: String) -> Int? {
@@ -684,8 +702,13 @@ extension ClashTunnelRouteShaping {
 
         func contains(_ other: RoutePrefix) -> Bool {
             guard other.bytes.count == bytes.count, other.length >= length else { return false }
-            for bit in 0..<length where bytes[bit / 8] & UInt8(0x80 >> (bit % 8)) != other.bytes[bit / 8] & UInt8(0x80 >> (bit % 8)) {
-                return false
+            for bit in 0..<length {
+                let mask: UInt8 = UInt8(0x80) >> (bit % 8)
+                let lhs: UInt8 = bytes[bit / 8] & mask
+                let rhs: UInt8 = other.bytes[bit / 8] & mask
+                if lhs != rhs {
+                    return false
+                }
             }
             return true
         }
