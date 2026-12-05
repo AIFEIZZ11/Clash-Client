@@ -83,13 +83,13 @@ enum ModulePageSnapshotBuilder {
          
          
          
-        let decryption = decryption(facts)
+        let decryption = Self.decryption(facts)
         let rows = facts.state.modules.map { record in
              
-            let counted = facts.modules[record.id].map { counted(facts, record: record, ir: $0) }
-            return row(record, ir: counted?.published, locale: locale, decryption: decryption, written: counted?.written)
+            let countedEntry = facts.modules[record.id].map { Self.counted(facts, record: record, ir: $0) }
+            return Self.row(record, ir: countedEntry?.published, locale: locale, decryption: decryption, written: countedEntry?.written)
         }
-        let install = install(facts)
+        let install = Self.install(facts)
         guard facts.state.enabled else {
              
              
