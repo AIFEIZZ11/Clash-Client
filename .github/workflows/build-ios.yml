@@ -4,9 +4,37 @@ on:
   workflow_dispatch:
     inputs:
       bundle_base:
-        description: "Bundle ID base prefix (e.g. org.example.clash)"
+        description: "Bundle ID base prefix (leave empty to use secret or default)"
         required: false
-        default: "org.example.clash"
+        default: ""
+      app_group:
+        description: "Optional explicit App Group ID (leave empty to use secret or group.<bundle_base>)"
+        required: false
+        default: ""
+      use_custom_profile_secrets:
+        description: "Load bundle/app-group/team identifiers from repository secrets when inputs are empty"
+        type: boolean
+        required: false
+        default: false
+      disable_icloud:
+        description: "Strip iCloud entitlements and containers (recommended for sideload certs without iCloud)"
+        type: boolean
+        required: false
+        default: false
+      minimal_extensions:
+        description: "Keep only Packet Tunnel extension and drop Controls/Share extensions"
+        type: boolean
+        required: false
+        default: false
+      enable_increased_memory:
+        description: "Add increased-memory-limit entitlement to Packet Tunnel extension"
+        type: boolean
+        required: false
+        default: false
+      ipa_flavor:
+        description: "Optional filename/version suffix (e.g. cert-adapted)"
+        required: false
+        default: ""
       marketing_version:
         description: "Optional iOS Marketing Version override (X.Y.Z)"
         required: false
@@ -113,27 +141,76 @@ jobs:
       - name: Configure Xcode project
         env:
           GOTOOLCHAIN: auto
-          BUNDLE_BASE: ${{ inputs.bundle_base || vars.CLASH_BUNDLE_BASE || 'org.example.clash' }}
+          INPUT_BUNDLE_BASE: ${{ inputs.bundle_base }}
+          INPUT_APP_GROUP: ${{ inputs.app_group }}
+          USE_SECRETS: ${{ inputs.use_custom_profile_secrets }}
+          SECRET_BUNDLE_BASE: ${{ secrets.CLASH_BUNDLE_BASE }}
+          SECRET_APP_GROUP: ${{ secrets.CLASH_APP_GROUP }}
+          SECRET_TEAM_ID: ${{ secrets.CLASH_TEAM_ID }}
+          DISABLE_ICLOUD: ${{ inputs.disable_icloud }}
+          MINIMAL_EXT: ${{ inputs.minimal_extensions }}
+          INCREASED_MEM: ${{ inputs.enable_increased_memory }}
         run: |
           set -euo pipefail
-          .build/python-env/bin/python scripts/configure.py --bundle-base "$BUNDLE_BASE"
+          BUNDLE_BASE="$INPUT_BUNDLE_BASE"
+          APP_GROUP="$INPUT_APP_GROUP"
+          TEAM_ID=""
+          if [ "$USE_SECRETS" = "true" ]; then
+            if [ -z "$BUNDLE_BASE" ] && [ -n "$SECRET_BUNDLE_BASE" ]; then
+              BUNDLE_BASE="$SECRET_BUNDLE_BASE"
+            fi
+            if [ -z "$APP_GROUP" ] && [ -n "$SECRET_APP_GROUP" ]; then
+              APP_GROUP="$SECRET_APP_GROUP"
+            fi
+            if [ -n "$SECRET_TEAM_ID" ]; then
+              TEAM_ID="$SECRET_TEAM_ID"
+            fi
+          fi
+          if [ -z "$BUNDLE_BASE" ]; then
+            BUNDLE_BASE="org.example.clash"
+          fi
+
+          ARGS=(--bundle-base "$BUNDLE_BASE")
+          if [ -n "$APP_GROUP" ]; then
+            ARGS+=(--app-group "$APP_GROUP")
+          fi
+          if [ -n "$TEAM_ID" ]; then
+            ARGS+=(--team "$TEAM_ID")
+          fi
+          if [ "$DISABLE_ICLOUD" = "true" ]; then
+            ARGS+=(--disable-icloud)
+          fi
+          if [ "$MINIMAL_EXT" = "true" ]; then
+            ARGS+=(--minimal-ios-extensions)
+          fi
+          if [ "$INCREASED_MEM" = "true" ]; then
+            ARGS+=(--enable-increased-memory)
+          fi
+
+          .build/python-env/bin/python scripts/configure.py "${ARGS[@]}"
 
       - name: Resolve version metadata
         id: meta
         env:
           INPUT_VER: ${{ inputs.marketing_version }}
           INPUT_NOTES: ${{ inputs.release_notes }}
+          INPUT_FLAVOR: ${{ inputs.ipa_flavor }}
         run: |
           set -euo pipefail
           BASE_VER="$INPUT_VER"
           if [ -z "$BASE_VER" ]; then
-            BASE_VER=$(.build/python-env/bin/python -c "import yaml; d=yaml.safe_load(open('apple/ClashClient/project.yml')); print(d['settings']['base'].get('MARKETING_VERSION', '1.0.13'))")
+            BASE_VER=$(.build/python-env/bin/python -c "import yaml; d=yaml.safe_load(open('apple/ClashClient/project.yml')); print(d['settings']['base'].get('MARKETING_VERSION', '1.0.9'))")
           fi
           SHORT_SHA="${GITHUB_SHA::7}"
           KERNEL_SHA=$(.build/python-env/bin/python -c "import json; print(json.load(open('Dependencies.lock.json'))['kernel']['revision'][:7])")
-          RELEASE_VER="${BASE_VER}-sntp.${GITHUB_RUN_NUMBER}"
+          FLAVOR_CLEAN=$(printf '%s' "$INPUT_FLAVOR" | tr -cd 'A-Za-z0-9._-')
+          if [ -n "$FLAVOR_CLEAN" ]; then
+            RELEASE_VER="${BASE_VER}-sntp.${GITHUB_RUN_NUMBER}-${FLAVOR_CLEAN}"
+          else
+            RELEASE_VER="${BASE_VER}-sntp.${GITHUB_RUN_NUMBER}"
+          fi
           IPA_NAME="Clash-iOS-${RELEASE_VER}-unsigned.ipa"
-          NOTES="${INPUT_NOTES:-Built with native sntp-eclipse-v3-native-1 TCP/UDP support (client ${SHORT_SHA}, kernel ${KERNEL_SHA})}"
+          NOTES="${INPUT_NOTES:-Built with native sntp-eclipse-v3-native-1 TCP/UDP support} (client ${SHORT_SHA}, kernel ${KERNEL_SHA})"
 
           echo "base_ver=${BASE_VER}" >> "$GITHUB_OUTPUT"
           echo "release_ver=${RELEASE_VER}" >> "$GITHUB_OUTPUT"
@@ -166,6 +243,8 @@ jobs:
           test -d "$APP_PATH"
           test -d "$APP_PATH/Frameworks/Clash.framework"
           test -d "$APP_PATH/PlugIns/ClashiOSExtension.appex"
+          echo "Bundled PlugIns:"
+          ls -1 "$APP_PATH/PlugIns/"
 
           rm -rf dist stage
           mkdir -p dist stage/Payload
