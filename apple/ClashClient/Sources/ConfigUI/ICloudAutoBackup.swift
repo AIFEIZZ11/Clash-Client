@@ -144,8 +144,29 @@ final class ICloudAutoBackup: ObservableObject {
             && strings("com.apple.developer.icloud-container-identifiers")
                 .contains(ClashAppIdentifiers.iCloudContainer)
         #else
-        return true
+        if (Bundle.main.object(forInfoDictionaryKey: "ClashICloudDisabled") as? Bool) == true {
+            return false
+        }
+        if let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let raw = try? Data(contentsOf: profileURL),
+           let plist = Self.embeddedProvisioningPlist(from: raw),
+           let entitlements = plist["Entitlements"] as? [String: Any] {
+            let containers = entitlements["com.apple.developer.icloud-container-identifiers"] as? [String] ?? []
+            return containers.contains(ClashAppIdentifiers.iCloudContainer)
+        }
+        return false
         #endif
+    }
+
+    private static func embeddedProvisioningPlist(from data: Data) -> [String: Any]? {
+        let startMarker = Data("<?xml".utf8)
+        let endMarker = Data("</plist>".utf8)
+        guard let startRange = data.range(of: startMarker),
+              let endRange = data.range(of: endMarker, in: startRange.lowerBound..<data.endIndex) else {
+            return nil
+        }
+        let xmlData = data.subdata(in: startRange.lowerBound..<endRange.upperBound)
+        return (try? PropertyListSerialization.propertyList(from: xmlData, options: [], format: nil)) as? [String: Any]
     }
 
      

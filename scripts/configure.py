@@ -47,6 +47,7 @@ def main():
     if args.disable_icloud:
         info_props = ios_target.get('info', {}).get('properties', {})
         info_props.pop('NSUbiquitousContainers', None)
+        info_props['ClashICloudDisabled'] = True
         ent_props = ios_target.get('entitlements', {}).get('properties', {})
         for key in (
             'com.apple.developer.icloud-services',
