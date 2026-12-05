@@ -183,7 +183,7 @@ jobs:
           retention-days: 30
 
       - name: Upload IPA to release portal
-        if: ${{ inputs.upload_to_server != false }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.upload_to_server }}
         env:
           PANEL_UPLOAD_URL: ${{ secrets.PANEL_UPLOAD_URL }}
           PANEL_UPLOAD_TOKEN: ${{ secrets.PANEL_UPLOAD_TOKEN }}
@@ -196,6 +196,7 @@ jobs:
           IPA_FILE="dist/${{ steps.meta.outputs.ipa_name }}"
           curl -fsS --show-error --max-time 300 \
             -X POST "$PANEL_UPLOAD_URL" \
+            -H "Expect:" \
             -H "Authorization: Bearer ${PANEL_UPLOAD_TOKEN}" \
             -H "Content-Type: application/octet-stream" \
             -H "X-Release-App: Clash" \

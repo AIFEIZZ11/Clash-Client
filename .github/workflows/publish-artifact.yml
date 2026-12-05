@@ -1,0 +1,80 @@
+name: Republish IPA to Release Portal
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run ID that produced the unsigned IPA artifact"
+        required: true
+      release_notes:
+        description: "Optional release notes override"
+        required: false
+        default: "Built with native sntp-eclipse-v3-native-1 TCP/UDP support"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository metadata
+        uses: actions/checkout@v4
+
+      - name: Download IPA artifact from workflow run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$RUN_ID" --repo "${{ github.repository }}" --dir dist
+          find dist -maxdepth 3 -ls
+
+      - name: Verify checksum and upload IPA to release portal
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          PANEL_UPLOAD_URL: ${{ secrets.PANEL_UPLOAD_URL }}
+          PANEL_UPLOAD_TOKEN: ${{ secrets.PANEL_UPLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PANEL_UPLOAD_URL" ] || [ -z "$PANEL_UPLOAD_TOKEN" ]; then
+            echo "::error::PANEL_UPLOAD_URL or PANEL_UPLOAD_TOKEN secret is not configured."
+            exit 1
+          fi
+
+          IPA_PATH=$(find dist -type f -name "*.ipa" | head -n 1)
+          test -n "$IPA_PATH"
+          IPA_DIR=$(dirname "$IPA_PATH")
+          IPA_NAME=$(basename "$IPA_PATH")
+
+          if [ -f "${IPA_DIR}/SHA256SUMS.txt" ]; then
+            (cd "$IPA_DIR" && sha256sum -c SHA256SUMS.txt)
+          fi
+
+          VERSION=$(echo "$IPA_NAME" | sed -E 's/^Clash-iOS-(.+)-unsigned\.ipa$/\1/')
+          RUN_SHA=$(gh api "repos/${{ github.repository }}/actions/runs/${RUN_ID}" --jq '.head_sha[:7]')
+          KERNEL_SHA=$(python3 -c "import json; print(json.load(open('Dependencies.lock.json'))['kernel']['revision'][:7])")
+          NOTES="${INPUT_NOTES:-Built with native sntp-eclipse-v3-native-1 TCP/UDP support} (client ${RUN_SHA}, kernel ${KERNEL_SHA})"
+          NOTES_B64=$(printf '%s' "$NOTES" | base64 -w 0)
+
+          echo "Uploading ${IPA_NAME} (version=${VERSION}, commit=${RUN_SHA}+${KERNEL_SHA})..."
+          curl -fsS --show-error --max-time 300 \
+            -X POST "$PANEL_UPLOAD_URL" \
+            -H "Expect:" \
+            -H "Authorization: Bearer ${PANEL_UPLOAD_TOKEN}" \
+            -H "Content-Type: application/octet-stream" \
+            -H "X-Release-App: Clash" \
+            -H "X-Release-Platform: ios" \
+            -H "X-Release-Version: ${VERSION}" \
+            -H "X-Release-Filename: ${IPA_NAME}" \
+            -H "X-Release-Commit: ${RUN_SHA}+${KERNEL_SHA}" \
+            -H "X-Release-Notes-Base64: ${NOTES_B64}" \
+            -H "X-Release-Keep: 5" \
+            --data-binary "@${IPA_PATH}"
+          echo ""
