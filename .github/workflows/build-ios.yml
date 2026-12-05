@@ -163,12 +163,16 @@ jobs:
           retention-days: 30
 
       - name: Upload IPA to release portal
-        if: ${{ inputs.upload_to_server != false && secrets.PANEL_UPLOAD_URL != '' && secrets.PANEL_UPLOAD_TOKEN != '' }}
+        if: ${{ inputs.upload_to_server != false }}
         env:
           PANEL_UPLOAD_URL: ${{ secrets.PANEL_UPLOAD_URL }}
           PANEL_UPLOAD_TOKEN: ${{ secrets.PANEL_UPLOAD_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "$PANEL_UPLOAD_URL" ] || [ -z "$PANEL_UPLOAD_TOKEN" ]; then
+            echo "PANEL_UPLOAD_URL or PANEL_UPLOAD_TOKEN secret not set; skipping upload."
+            exit 0
+          fi
           IPA_FILE="dist/${{ steps.meta.outputs.ipa_name }}"
           curl -fsS --show-error --max-time 300 \
             -X POST "$PANEL_UPLOAD_URL" \
