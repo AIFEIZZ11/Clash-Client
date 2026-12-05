@@ -1913,6 +1913,7 @@ final class ProfileActivationCoordinator {
         let sidecarPath = sidecarURL(profileID: given.id).path
          
          
+        let profileStore = self.profileStore
         let givenSource = sourceYAML != nil || handedSource != nil
         let (storedAtStart, identityAtStart) = ProfileStore.withWriteLock {
             () -> (Profile?, ProfileSourceIdentity?) in
@@ -2054,7 +2055,6 @@ final class ProfileActivationCoordinator {
          
         let (reusableProviders, reuseSource) = reusableProvidersDirectory(for: profile)
         activationReuseSource = reuseSource
-        let profileStore = self.profileStore
         let publication = try await buildPublishActivate(
             profile: profile,
             merged: prepared,
